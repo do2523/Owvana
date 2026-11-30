@@ -1,0 +1,734 @@
+openapi: 3.0.3
+info:
+  title: Owvana API
+  description: |
+    Expense-splitting backend (users, groups, participants, categories, expenses, payments).
+
+    **Auth:** Owner endpoints need `Authorization: Bearer <token>` (token from `POST /api/login`).
+    Participant-link endpoints (`/api/link/{token}/...`) use the private link token in the URL instead of a login.
+  version: 1.0.0
+servers:
+  - url: https://copproject.us
+    description: Production
+  - url: http://localhost:5000
+    description: Local dev
+tags:
+  - name: Auth
+  - name: Data
+  - name: Groups
+  - name: Categories
+  - name: Expenses
+  - name: Payments
+  - name: Participant Links
+  - name: Users
+
+paths:
+  /api/register:
+    post:
+      tags: [Auth]
+      summary: Create an account (sends verification email)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, example: Jane Doe }
+                email: { type: string, format: email, example: jane@example.com }
+                password: { type: string, minLength: 8, example: password123 }
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  user:
+                    type: object
+                    properties:
+                      id: { $ref: "#/components/schemas/ObjectId" }
+                      name: { type: string }
+                      email: { type: string }
+        "400": { $ref: "#/components/responses/Message" }
+        "409": { $ref: "#/components/responses/Message" }
+
+  /api/login:
+    post:
+      tags: [Auth]
+      summary: Log in and receive a JWT (valid 7 days)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  token: { type: string }
+                  user:
+                    type: object
+                    properties:
+                      id: { $ref: "#/components/schemas/ObjectId" }
+                      name: { type: string }
+                      email: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403":
+          description: Email not verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+  /api/verifyEmail:
+    get:
+      tags: [Auth]
+      summary: Verify email with the emailed token
+      parameters:
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+
+  /api/resendVerification:
+    post:
+      tags: [Auth]
+      summary: Resend the verification email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+
+  /api/forgotPassword:
+    post:
+      tags: [Auth]
+      summary: Email a password reset link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+
+  /api/resetPassword:
+    post:
+      tags: [Auth]
+      summary: Set a new password using the reset token
+      description: Password must be 8+ chars with at least one letter and one number, and differ from the old one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password, password_confirmation]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 8 }
+                password_confirmation: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+
+  /api/data:
+    get:
+      tags: [Data]
+      summary: Load everything the logged-in owner has
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Full owner dataset
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      user: { $ref: "#/components/schemas/User" }
+                      groups:
+                        type: array
+                        items: { $ref: "#/components/schemas/Group" }
+                  - $ref: "#/components/schemas/GroupData"
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/updateProfile:
+    put:
+      tags: [Users]
+      summary: Update name/email (a changed email must be re-verified)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Profile updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  user: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+        "409": { $ref: "#/components/responses/Message" }
+
+  /api/deleteUser/{user_id}:
+    delete:
+      tags: [Users]
+      summary: Delete your own account and all its groups
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/UserId" }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Message" }
+
+  /api/createGroup:
+    post:
+      tags: [Groups]
+      summary: Create a group (owner also gets a participant row)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Beach Trip }
+                scene: { type: string }
+                _id: { $ref: "#/components/schemas/ObjectId" }
+                participant_id: { $ref: "#/components/schemas/ObjectId" }
+      responses:
+        "201":
+          description: Group created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  group: { $ref: "#/components/schemas/Group" }
+                  participant: { $ref: "#/components/schemas/Participant" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/updateGroup/{group_id}:
+    put:
+      tags: [Groups]
+      summary: Rename a group / change its scene
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/GroupId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                scene: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/deleteGroup/{owner_id}/{group_id}:
+    delete:
+      tags: [Groups]
+      summary: Delete a group and everything in it
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: owner_id, in: path, required: true, description: Must equal the logged-in user's id, schema: { $ref: "#/components/schemas/ObjectId" } }
+        - { $ref: "#/components/parameters/GroupId" }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Message" }
+
+  /api/addToGroup/{group_id}:
+    put:
+      tags: [Groups]
+      summary: Add a participant to a group
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/GroupId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                _id: { $ref: "#/components/schemas/ObjectId" }
+      responses:
+        "200":
+          description: Added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  participant: { $ref: "#/components/schemas/Participant" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/updateParticipant/{participant_id}:
+    put:
+      tags: [Groups]
+      summary: Edit a participant's name/email
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ParticipantId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/removeFromGroup/{participant_id}:
+    delete:
+      tags: [Groups]
+      summary: Remove a participant (not allowed if they have expenses/payments, or are the owner)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ParticipantId" }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+        "409": { $ref: "#/components/responses/Message" }
+
+  /api/createCategory:
+    post:
+      tags: [Categories]
+      summary: Create a category in a group
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, group_id]
+              properties:
+                name: { type: string, example: Food }
+                group_id: { $ref: "#/components/schemas/ObjectId" }
+                color: { type: string, example: "#2b7f9e" }
+                _id: { $ref: "#/components/schemas/ObjectId" }
+      responses:
+        "201":
+          description: Category created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Category" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/renameCategory/{category_id}:
+    put:
+      tags: [Categories]
+      summary: Rename a group category (default categories can't be renamed)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/CategoryId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/deleteCategory/{group_id}/{category_id}:
+    delete:
+      tags: [Categories]
+      summary: Delete a category (its expenses become uncategorized)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/GroupId" }
+        - { $ref: "#/components/parameters/CategoryId" }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/saveExpense:
+    post:
+      tags: [Expenses]
+      summary: Create or update an expense (splits are replaced as a whole)
+      description: Pass an existing `_id` to update. Split amounts must add up to `total_amount`, and everyone must be in the group.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_id, title, total_amount, expense_date, paid_by, split_type, splits]
+              properties:
+                _id: { $ref: "#/components/schemas/ObjectId" }
+                group_id: { $ref: "#/components/schemas/ObjectId" }
+                category_id: { $ref: "#/components/schemas/ObjectId" }
+                title: { type: string, example: Dinner }
+                total_amount: { type: number, example: 60 }
+                expense_date: { type: string, example: "2026-11-29", description: YYYY-MM-DD }
+                paid_by: { $ref: "#/components/schemas/ObjectId" }
+                split_type: { type: string, enum: [equal, exact, percent, shares] }
+                splits:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [participant_id, amount_owed]
+                    properties:
+                      _id: { $ref: "#/components/schemas/ObjectId" }
+                      participant_id: { $ref: "#/components/schemas/ObjectId" }
+                      amount_owed: { type: number, example: 30 }
+                      split_value: { type: number, example: 0 }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expense: { $ref: "#/components/schemas/Expense" }
+                  expense_splits:
+                    type: array
+                    items: { $ref: "#/components/schemas/ExpenseSplit" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/deleteExpense/{expense_id}:
+    delete:
+      tags: [Expenses]
+      summary: Delete an expense and its splits
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: expense_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/recordPayment:
+    post:
+      tags: [Payments]
+      summary: Owner records a payment received in person (auto-confirmed)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [participant_id, amount, payment_method]
+              properties:
+                _id: { $ref: "#/components/schemas/ObjectId" }
+                participant_id: { $ref: "#/components/schemas/ObjectId" }
+                amount: { type: number, example: 25.5 }
+                payment_method: { type: string, example: cash }
+                transaction_id: { type: string }
+      responses:
+        "201":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: "#/components/schemas/Payment" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+
+  /api/confirmPayment/{payment_id}:
+    post:
+      tags: [Payments]
+      summary: Owner confirms or disputes a payment sent to them
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/PaymentId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentDecision"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: "#/components/schemas/Payment" }
+        "400": { $ref: "#/components/responses/Message" }
+        "401": { $ref: "#/components/responses/Message" }
+        "409": { $ref: "#/components/responses/Message" }
+
+  /api/link/{token}:
+    get:
+      tags: [Participant Links]
+      summary: Load a group via a participant's private link (no login)
+      parameters:
+        - { $ref: "#/components/parameters/LinkToken" }
+      responses:
+        "200":
+          description: Group data (other people's tokens/emails hidden)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      group: { $ref: "#/components/schemas/Group" }
+                  - $ref: "#/components/schemas/GroupData"
+        "404": { $ref: "#/components/responses/Message" }
+
+  /api/link/{token}/sendPayment:
+    post:
+      tags: [Participant Links]
+      summary: Participant sends a payment to another group member
+      parameters:
+        - { $ref: "#/components/parameters/LinkToken" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_participant_id, amount, payment_method]
+              properties:
+                _id: { $ref: "#/components/schemas/ObjectId" }
+                to_participant_id: { $ref: "#/components/schemas/ObjectId" }
+                amount: { type: number, example: 20 }
+                payment_method: { type: string, example: venmo }
+                transaction_id: { type: string }
+      responses:
+        "201":
+          description: Payment sent (status `sent`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: "#/components/schemas/Payment" }
+        "400": { $ref: "#/components/responses/Message" }
+
+  /api/link/{token}/confirmPayment/{payment_id}:
+    post:
+      tags: [Participant Links]
+      summary: Participant confirms or disputes a payment sent to them
+      parameters:
+        - { $ref: "#/components/parameters/LinkToken" }
+        - { $ref: "#/components/parameters/PaymentId" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentDecision"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: "#/components/schemas/Payment" }
+        "400": { $ref: "#/components/responses/Message" }
+        "409": { $ref: "#/components/responses/Message" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UserId: { name: user_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    GroupId: { name: group_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    ParticipantId: { name: participant_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    CategoryId: { name: category_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    PaymentId: { name: payment_id, in: path, required: true, schema: { $ref: "#/components/schemas/ObjectId" } }
+    LinkToken: { name: token, in: path, required: true, description: Participant's private access token, schema: { type: string } }
+
+  responses:
+    Message:
+      description: Message response (success or error)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+    Error:
+      description: Error response
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    ObjectId:
+      type: string
+      pattern: "^[0-9a-fA-F]{24}$"
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    PaymentDecision:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [confirmed, disputed] }
+    User:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string }
+        email: { type: string }
+        email_verified: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Group:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string }
+        owner_id: { $ref: "#/components/schemas/ObjectId" }
+        scene: { type: string }
+        created_at: { type: string, format: date-time }
+    Participant:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string }
+        email: { type: string }
+        group_id: { $ref: "#/components/schemas/ObjectId" }
+        user_id: { $ref: "#/components/schemas/ObjectId" }
+        access_token: { type: string, description: Private link token }
+    Category:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        name: { type: string }
+        group_id: { type: string, nullable: true, description: null = default category }
+        color: { type: string }
+    Expense:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        group_id: { $ref: "#/components/schemas/ObjectId" }
+        category_id: { $ref: "#/components/schemas/ObjectId" }
+        title: { type: string }
+        paid_by: { $ref: "#/components/schemas/ObjectId" }
+        total_amount: { type: number }
+        expense_date: { type: string, example: "2026-11-29" }
+        split_type: { type: string, enum: [equal, exact, percent, shares] }
+        created_at: { type: string, format: date-time }
+    ExpenseSplit:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        expense_id: { $ref: "#/components/schemas/ObjectId" }
+        participant_id: { $ref: "#/components/schemas/ObjectId" }
+        amount_owed: { type: number }
+        split_value: { type: number }
+    Payment:
+      type: object
+      properties:
+        _id: { $ref: "#/components/schemas/ObjectId" }
+        participant_id: { $ref: "#/components/schemas/ObjectId" }
+        to_participant_id: { $ref: "#/components/schemas/ObjectId" }
+        group_id: { $ref: "#/components/schemas/ObjectId" }
+        amount: { type: number }
+        status: { type: string, enum: [unpaid, sent, confirmed, disputed] }
+        payment_method: { type: string }
+        transaction_id: { type: string }
+        sent_at: { type: string, format: date-time }
+        paid_at: { type: string, format: date-time }
+        recorded_by_owner: { type: boolean }
+    GroupData:
+      type: object
+      properties:
+        participants:
+          type: array
+          items: { $ref: "#/components/schemas/Participant" }
+        categories:
+          type: array
+          items: { $ref: "#/components/schemas/Category" }
+        expenses:
+          type: array
+          items: { $ref: "#/components/schemas/Expense" }
+        expense_splits:
+          type: array
+          items: { $ref: "#/components/schemas/ExpenseSplit" }
+        payments:
+          type: array
+          items: { $ref: "#/components/schemas/Payment" }
